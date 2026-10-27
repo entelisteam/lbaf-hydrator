@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Hydrator\Rector\Migration;
 
+use EntelisTeam\Lbaf\Rector\Rule\RenameStaticMethod;
+use EntelisTeam\Lbaf\Rector\Rule\RenameStaticMethodRector;
 use Rector\Configuration\RectorConfigBuilder;
-use Rector\Renaming\Rector\StaticCall\RenameStaticMethodRector;
-use Rector\Renaming\ValueObject\RenameStaticMethod;
 
 /**
  * Миграция: EntelisTeam\Lbaf\Hydrator\Hydrator::hydrateValue
