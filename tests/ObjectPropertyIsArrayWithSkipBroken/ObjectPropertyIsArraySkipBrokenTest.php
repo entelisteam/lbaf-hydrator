@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Hydrator\Tests\ObjectPropertyIsArrayWithSkipBroken;
 
-use EntelisTeam\Lbaf\Hydrator\Exception\RequiredArgumentException;
+use EntelisTeam\Lbaf\Hydrator\Exception\HydrationException;
 use EntelisTeam\Lbaf\Hydrator\Hydrator;
 use EntelisTeam\Lbaf\Hydrator\HydratorTrait;
 use PHPUnit\Framework\Attributes\CoversClass;
@@ -47,7 +47,8 @@ final class ObjectPropertyIsArraySkipBrokenTest extends TestCase
     #[DataProvider('provider')]
     public function testException(object $jsonData): void
     {
-        $this->expectException(RequiredArgumentException::class);
+        //скаляр вместо объекта — ArgumentTypeException, отсутствующее/неверное поле — RequiredArgumentException
+        $this->expectException(HydrationException::class);
         TestObjectWithArrayProperty::getHydrator()->hydrateObject(json_decode(json_encode($jsonData)));
     }
 

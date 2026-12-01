@@ -12,7 +12,7 @@ class RequiredArgumentException extends HydrationException
         public readonly ReflectionParameter|ReflectionProperty $param,
         public readonly string $path = '',
     ) {
-        $message = 'Required argument "' . $param->getName() . '" (' . $param->getType()->getName() . ') is missing or invalid';
+        $message = 'Required argument "' . $param->getName() . '" (' . ($param->getType() ?? 'mixed') . ') is missing or invalid';
         if ($path !== '') {
             $message .= ' at path: ' . $path;
         }

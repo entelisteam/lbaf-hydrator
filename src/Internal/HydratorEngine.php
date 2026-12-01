@@ -8,6 +8,7 @@ use EntelisTeam\Lbaf\Reflection\ClassNameHelper;
 use EntelisTeam\Lbaf\Reflection\TypeCaster;
 use DateTime;
 use DateTimeZone;
+use LogicException;
 use EntelisTeam\Lbaf\Hydrator\Attribute\ArrayTypeOf;
 use EntelisTeam\Lbaf\Hydrator\Attribute\Map;
 use EntelisTeam\Lbaf\Hydrator\Definition\ArgDefinition;
@@ -18,6 +19,7 @@ use EntelisTeam\Lbaf\Hydrator\Exception\RequiredArgumentException;
 use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionException;
+use ReflectionNamedType;
 use ReflectionParameter;
 use ReflectionProperty;
 use ReflectionUnionType;
@@ -105,11 +107,11 @@ class HydratorEngine
     {
         switch ($param->definitionType) {
             case DefinitionType::SIMPLE:
-                return self::_formatSimple($param->argType, $value);
+                return self::_formatSimple($param->argType, $value, $currentPath);
 
             case DefinitionType::ENUM:
                 try {
-                    return EnumHelper::formatEnumValue($param->argType, $value);
+                    return self::formatEnum($param->argType, $value);
                 } catch (Throwable $e) {
                     //не смогли найти такой - тут раньше был ValueError но почему-то он не кидается
                     throw new RequiredArgumentException($param->reflection, $currentPath);
@@ -123,7 +125,7 @@ class HydratorEngine
                         try {
                             return self::createClassFromData(
                                 $targetClass,
-                                is_object($value) ? $value : (object)$value,
+                                self::objectDataFor($targetClass, $value, 'value', ClassNameHelper::getShortClassName($targetClass), $currentPath),
                                 $skipErrorsInArrayCreation,
                                 $currentPath . '(' . ClassNameHelper::getShortClassName($targetClass) . ')',
                                 $source
@@ -138,7 +140,7 @@ class HydratorEngine
                 } else {
                     return self::createClassFromData(
                         $param->argType,
-                        is_object($value) ? $value : (object)$value,
+                        self::objectDataFor($param->argType, $value, 'value', ClassNameHelper::getShortClassName($param->argType), $currentPath),
                         $skipErrorsInArrayCreation,
                         $currentPath . '(' . ClassNameHelper::getShortClassName($param->argType) . ')',
                         $source
@@ -154,8 +156,9 @@ class HydratorEngine
         }
     }
 
-    protected static function _formatSimple(string $targetType, mixed $value): mixed
+    protected static function _formatSimple(string $targetType, mixed $value, string $path = ''): mixed
     {
+        self::assertScalarCompatible($targetType, $value, 'value', $path);
         //@todo использовать gettype плохо, он возвращает устаревшие названия (например boolean вместо bool) - нужно везде перейти на reflection
         return (gettype($value) !== 'NULL' && gettype($value) != $targetType) ? TypeCaster::cast($value, $targetType) : $value;
     }
@@ -379,7 +382,7 @@ class HydratorEngine
                 try {
                     $tmp = self::_createArrItem($definitionType, $targetClassArr, $item, $reflection, $skipErrorsInArrayCreation, $parentPath . '[]', $source);
                     $result[] = $tmp;
-                } catch (RequiredArgumentException $e) {
+                } catch (RequiredArgumentException|ArgumentTypeException $e) {
                     if ($skipErrorsInArrayCreation) {
                         continue;
                     }
@@ -419,16 +422,16 @@ class HydratorEngine
             case DefinitionType::OBJECT:
                 return self::createClassFromData(
                     $targetClass,
-                    is_object($item) ? $item : (object)$item,
+                    self::objectDataFor($targetClass, $item, 'value', ClassNameHelper::getShortClassName($targetClass), $parentPath),
                     $skipErrorsInArrayCreation,
                     $parentPath . '(' . ClassNameHelper::getShortClassName($targetClass) . ')',
                     $source
                 );
             case DefinitionType::SIMPLE:
-                return self::_formatSimple($targetClass, $item);
+                return self::_formatSimple($targetClass, $item, $parentPath);
             case DefinitionType::ENUM:
                 try {
-                    return EnumHelper::formatEnumValue($targetClass, $item);
+                    return self::formatEnum($targetClass, $item);
                 } catch (Throwable $e) {
                     throw new RequiredArgumentException($reflection, $parentPath . '(' . ClassNameHelper::getShortClassName($targetClass) . ')');
                 }
@@ -446,28 +449,81 @@ class HydratorEngine
      */
     public static function hydrateValue(ReflectionParameter|ReflectionProperty $reflection, mixed $valueFromInject, string $arrayTypeOf = 'mixed'): mixed
     {
-        $targetType = $reflection->getType()?->getName() ?? 'mixed';
+        $type = $reflection->getType();
+        if ($type !== null && !($type instanceof ReflectionNamedType)) {
+            //ошибка разработчика, а не клиента: union/intersection на верхнем уровне не поддерживается
+            throw new LogicException('Type "' . $type . '" of "' . $reflection->getName() . '" is not supported, use a single type');
+        }
+        $targetType = $type?->getName() ?? 'mixed';
 
         if ($targetType === 'array') {
+            if (!is_array($valueFromInject)) {
+                $expected = $type . ($arrayTypeOf !== 'mixed' ? '<' . (class_exists($arrayTypeOf) ? ClassNameHelper::getShortClassName($arrayTypeOf) : $arrayTypeOf) . '>' : '');
+                throw new ArgumentTypeException('"' . $reflection->getName() . '" must be of type ' . $expected . ', ' . get_debug_type($valueFromInject) . ' given');
+            }
             return self::createArrayFromData($arrayTypeOf, $valueFromInject, $reflection, false);
         }
 
         if (enum_exists($targetType)) {
             try {
-                return EnumHelper::formatEnumValue($targetType, $valueFromInject);
-            } catch (ValueError $e) {
+                return self::formatEnum($targetType, $valueFromInject);
+            } catch (Throwable $e) {
+                //ValueError для backed enum, Error для unit enum — оба означают неверное значение
                 throw new RequiredArgumentException($reflection);
             }
         }
 
-        if (class_exists($targetType) && (is_object($valueFromInject) || is_array($valueFromInject))) {
-            return self::createClassFromData($targetType, (object)$valueFromInject, false);
+        if (class_exists($targetType)) {
+            return self::createClassFromData(
+                $targetType,
+                self::objectDataFor($targetType, $valueFromInject, '"' . $reflection->getName() . '"', (string)$type),
+                false
+            );
         }
+
+        self::assertScalarCompatible($targetType, $valueFromInject, '"' . $reflection->getName() . '"');
 
         if (gettype($valueFromInject) !== 'NULL' && gettype($valueFromInject) != $targetType) {
             return TypeCaster::cast($valueFromInject, $targetType);
         }
 
         return $valueFromInject;
+    }
+
+    /**
+     * Массив или объект на месте скаляра — некорректный ввод, а не повод молча получить 1, false или "Array".
+     * Stringable в string по-прежнему допустим.
+     */
+    protected static function assertScalarCompatible(string $targetType, mixed $value, string $name, string $path = ''): void
+    {
+        if (!in_array($targetType, ['int', 'float', 'string', 'bool'], true)) {
+            return;
+        }
+        if (is_array($value) || (is_object($value) && !($targetType === 'string' && $value instanceof \Stringable))) {
+            throw new ArgumentTypeException($name . ' must be of type ' . $targetType . ', ' . get_debug_type($value) . ' given', $path);
+        }
+    }
+
+    /**
+     * Данные для создания объекта: массив или объект. Скаляр допустим только для DateTime
+     * (см. особый случай в createClassFromData), иначе — некорректный ввод, а не пустой DTO.
+     */
+    protected static function objectDataFor(string $className, mixed $value, string $name, string $expected, string $path = ''): object
+    {
+        if (!is_array($value) && !is_object($value) && $className !== 'DateTime') {
+            throw new ArgumentTypeException($name . ' must be of type ' . $expected . ', ' . get_debug_type($value) . ' given', $path);
+        }
+        return (object)$value;
+    }
+
+    /**
+     * Массив или объект не может быть значением enum (иначе TypeCaster молча превращает массив в 1)
+     */
+    protected static function formatEnum(string $enumClass, mixed $value): mixed
+    {
+        if (is_array($value) || is_object($value)) {
+            throw new ValueError(get_debug_type($value) . ' is not a valid value for enum ' . $enumClass);
+        }
+        return EnumHelper::formatEnumValue($enumClass, $value);
     }
 }
